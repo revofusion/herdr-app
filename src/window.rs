@@ -2893,6 +2893,40 @@ impl AppWindow {
         Ok(json!({"pending":true,"terminal":addr}))
     }
 
+    /// Sends a pane to another tab (or a new one) at once, then moves its
+    /// terminal's labels there in the background, so adoption after a lost
+    /// layout still finds it in its new tab. Keep stays on throughout.
+    fn send_pane(&mut self, pane: &str, to: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let address = self.model.address_of(pane);
+        if address.as_ref().is_some_and(|a| self.changing_terminals.contains(a)) {
+            return Err("This terminal already has a pane change in progress.".into());
+        }
+        let machine = self.model.space_of(pane).and_then(|s| s.machine.clone());
+        let fresh = self.model.fresh_id_on("tb", machine.as_deref());
+        let tab = self.model.send_pane(pane, to, &fresh)?;
+        let space = self.model.space_of(&tab).map(|s| s.id.clone()).unwrap_or_default();
+        if let Some(address) = address {
+            let on = address.split_once('/').map(|(m, _)| m);
+            let params = json!({"terminal": address, "labels": {
+                "herdr.space": crate::mirror::local(&space, on), "herdr.tab": crate::mirror::local(&tab, on),
+            }});
+            self.changing_terminals.insert(address.clone());
+            let core = self.core.clone();
+            let job = cx.background_executor().spawn(async move { core.call("terminal.label", params) });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = job.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.changing_terminals.remove(&address);
+                    if let Err(error) = result {
+                        tracing::error!("pane move labels for {address} failed: {error:#}");
+                        if !this.draining { this.layout_notice("Could not move the terminal's labels", &format!("{error:#}"), window, cx); }
+                    }
+                });
+            }).detach();
+        }
+        Ok(json!({ "pane": pane, "tab": tab }))
+    }
+
     fn start_terminal_change(&mut self, address: String, change: TerminalChange, window: &mut Window, cx: &mut Context<Self>) {
         let machine = address.split_once('/').map(|(m, _)| m);
         let (keep, labels) = match &change {
@@ -3136,7 +3170,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.move" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3411,6 +3445,16 @@ impl AppWindow {
                 if let Err(e) = r {
                     return self.fail(e);
                 }
+            }
+            "pane.move" => {
+                let to = match a.get("tab") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(tab)) => Some(tab.as_str()),
+                    Some(_) => return self.fail("pane.move tab must be a string (or null for a new tab)"),
+                };
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to move") };
+                let r = self.send_pane(&pane, to, window, cx);
+                self.answer(r);
             }
             // ---- terminals
             "terminal.open" => {
@@ -5411,7 +5455,7 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.move" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         _ => false,

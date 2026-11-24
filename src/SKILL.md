@@ -89,6 +89,14 @@ the same tab. Give `direction` or `target`, not both. Focus stays with the same 
 herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
 ```
 
+`pane.move {pane?, tab?}` sends a pane (default: the focused one) to another tab
+on its machine, beside that tab's last pane, or with no `tab` to a new tab right
+after its own. Its terminal keeps running; what's shown stays:
+
+```sh
+herdr-app do pane.move '{"pane":"p12","tab":"tb3"}'
+```
+
 `terminal.select_all {terminal?}` selects a terminal's whole screen and scrollback,
 ready for `terminal.copy`. Without a target it follows keyboard focus. In vim and
 other alternate-screen apps, it selects only that screen. Cmd+A runs it on macOS;

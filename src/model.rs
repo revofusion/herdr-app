@@ -399,6 +399,45 @@ impl Model {
         Ok(())
     }
 
+    /// Sends a pane (a terminal or a mod) out of its tab without ending its
+    /// terminal: beside the last pane of tab `to` (on the same machine), or, with
+    /// no `to`, into a new unnamed tab `fresh` right after its own. It becomes its
+    /// new tab's focused pane; which space and tab are shown doesn't change, unless
+    /// its old tab closes with it. Returns the tab it's in now.
+    pub fn send_pane(&mut self, pane_id: &str, to: Option<&str>, fresh: &str) -> Result<String, String> {
+        let from = self.tab_of(pane_id).filter(|c| c.root.find(pane_id).is_some_and(Node::is_pane)).ok_or_else(|| format!("no pane {pane_id:?}"))?;
+        let (from_id, alone) = (from.id.clone(), from.root.panes().len() == 1);
+        let mut block = from.root.find(pane_id).cloned().unwrap();
+        block.size = None;
+        let space = self.space_of(pane_id).unwrap();
+        let (space_id, machine) = (space.id.clone(), space.machine.clone());
+        match to {
+            Some(to) if to == from_id => return Err("the pane is already in that tab".into()),
+            Some(to) => {
+                let dest = self.spaces.iter().find(|p| p.tab(to).is_some()).ok_or_else(|| format!("no tab {to:?}"))?;
+                if dest.machine != machine {
+                    return Err("A terminal's pane must stay on its own machine.".into());
+                }
+            }
+            None if alone => return Err("the pane is already its tab's only one".into()),
+            None => {}
+        }
+        self.remove_pane(pane_id);
+        match to {
+            Some(to) => {
+                let target = self.tab(to).and_then(|c| c.root.panes().last().map(|p| p.id.clone())).unwrap();
+                self.split_with(&target, Axis::Row, block);
+                Ok(to.to_owned())
+            }
+            None => {
+                let p = self.space_mut(&space_id).unwrap();
+                let at = p.tabs.iter().position(|c| c.id == from_id).map_or(p.tabs.len(), |i| i + 1);
+                p.tabs.insert(at, Tab::with_pane(fresh, "", block));
+                Ok(fresh.to_owned())
+            }
+        }
+    }
+
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
@@ -944,6 +983,55 @@ mod tests {
             assert!(!m.move_pane(source, target, None));
             assert_eq!(format!("{:?}", m.spaces), before);
         }
+    }
+
+    #[test]
+    fn sent_panes_keep_their_terminal_and_leave_what_is_shown() {
+        let mut m = model_with_one();
+        m.split("x1", Axis::Row, "x2", "t2");
+        m.add_tab("p1", Tab::new("c2", "docs", "x3", "t3"));
+        m.select_tab("c1");
+        assert_eq!(m.send_pane("x2", Some("c2"), "unused"), Ok("c2".into()));
+        assert_eq!(m.address_of("x2").as_deref(), Some("t2"));
+        let docs = m.tab("c2").unwrap();
+        let ids: Vec<&str> = docs.root.panes().iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["x3", "x2"], "beside the tab's last pane");
+        assert_eq!(docs.focused.as_deref(), Some("x2"));
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"), "the shown tab stays");
+        assert_eq!(m.focused_pane().as_deref(), Some("x1"));
+
+        // No tab: a new unnamed one right after its own, not shown.
+        m.add_tab_unselected("p1", Tab::new("c3", "", "x4", "t4"));
+        assert_eq!(m.send_pane("x3", None, "c9"), Ok("c9".into()));
+        let order: Vec<&str> = m.space("p1").unwrap().tabs.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(order, ["c1", "c2", "c9", "c3"]);
+        assert_eq!(m.tab("c9").unwrap().name, "");
+        assert_eq!(m.tab("c9").unwrap().focused.as_deref(), Some("x3"));
+        assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
+
+        // A tab's last pane takes the tab with it; the space stays.
+        assert_eq!(m.send_pane("x4", Some("c1"), "unused"), Ok("c1".into()));
+        assert!(m.tab("c3").is_none());
+        assert_eq!(m.address_of("x4").as_deref(), Some("t4"));
+    }
+
+    #[test]
+    fn mod_panes_travel_too_and_invalid_sends_leave_the_model_alone() {
+        let mut m = model_with_one();
+        let viewer = Node::block("x2", Content::Mod { name: "markdown".into(), props: json!({ "file": "README.md" }) });
+        m.split_with("x1", Axis::Row, viewer);
+        m.add_tab("p1", Tab::new("c2", "docs", "x3", "t3"));
+        m.add_space("p2", "web", "/src/web", Tab::new("c4", "", "x5", "t5"));
+        m.space_mut("p2").unwrap().machine = Some("pv1".into());
+        let before = format!("{:?}", m.spaces);
+        for (pane, to) in [("x1", Some("c1")), ("x1", Some("missing")), ("missing", Some("c2")), ("c1", Some("c2")), ("x3", None), ("x1", Some("c4"))] {
+            assert!(m.send_pane(pane, to, "c9").is_err(), "{pane} to {to:?}");
+            assert_eq!(format!("{:?}", m.spaces), before);
+        }
+        assert_eq!(m.send_pane("x2", None, "c9"), Ok("c9".into()));
+        let sent = m.tab("c9").unwrap().root.find("x2").unwrap();
+        assert_eq!(m.address_of("x2"), None);
+        assert!(format!("{sent:?}").contains("markdown"));
     }
 
     #[test]

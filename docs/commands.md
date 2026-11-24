@@ -287,6 +287,15 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `pane` | no |
 | `target` | no |
 
+## `pane.move`
+
+Send a pane (default: the focused one) to another tab on its machine, beside that tab's last pane, or (no tab) to a new tab after its own. Its terminal keeps running; what's shown stays.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `tab` | no |
+
 ## `terminal.peek`
 
 Peek at a running terminal over the tab, with keep-as-tab and close controls.

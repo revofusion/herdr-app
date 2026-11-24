@@ -34,7 +34,17 @@ function items(p, git) {
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
-      const inTab = panes().some((pane) => pane.pane === tg.pane);
+      const pane = panes().find((pane) => pane.pane === tg.pane);
+      const inTab = !!pane;
+      // Another tab of its space takes it, still running; with no other tab, a new one.
+      const space = pane && spaces().find((s) => s.tabs.some((c) => c.id === pane.tab));
+      const here = space?.tabs.find((c) => c.id === pane.tab);
+      const others = space ? space.tabs.filter((c) => c.id !== pane.tab) : [];
+      const sends = others.length
+        ? others.map((c) => [c.named ? `Send to ${c.name}` : `Send to tab ${c.name}`, "pane.move", { pane: tg.pane, tab: c.id }])
+        : here?.panes > 1
+          ? [["Send to new tab", "pane.move", { pane: tg.pane }]]
+          : [];
       return [
         ...(inTab
           ? [
@@ -42,6 +52,7 @@ function items(p, git) {
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
               ["Zoom", "pane.zoom", { pane: tg.pane }],
+              ...sends,
             ]
           : []),
         ...(term
@@ -81,7 +92,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "pane.move" ? "layers" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
