@@ -1230,8 +1230,10 @@ impl Vt {
         }
 
         // Lines a program broke itself, joined: only across rows that reach
-        // the right edge, and only where the hovered word runs into one.
-        const BROKEN: u32 = 4;
+        // the right edge, and only where the hovered word runs into one. As far
+        // as a wrapped line: a sign-in URL a CLI prints over a dozen rows is
+        // one link, and the hovered word is what runs into the edge.
+        const BROKEN: u32 = 32;
         let word = word_range(&text, spots[at].byte);
         let mut above = Vec::new();
         if text[..word.start].trim().is_empty() {
@@ -2821,6 +2823,23 @@ mod tests {
         let mut vt = Vt::new(11, 4);
         vt.write(b"see /tmp/ab\r\n\r\n/cd/x.png");
         assert_eq!(vt.link_at(6, 0, exists).unwrap().target, "/tmp/ab");
+    }
+
+    #[test]
+    fn links_join_every_row_a_program_broke_a_long_one_across() {
+        // A sign-in URL as long as Google's OAuth one (704 characters), printed
+        // by a CLI in 60-column rows each indented by one space: 12 rows.
+        let url = format!("https://example.com/o/auth?{}&state=xy", "k=v&".repeat(167));
+        assert_eq!(url.len(), 704);
+        let rows: Vec<String> = (0..url.len()).step_by(59).map(|i| format!(" {}", &url[i..(i + 59).min(url.len())])).collect();
+        let mut vt = Vt::new(60, 20);
+        assert_eq!(rows.len(), 12);
+        vt.write(rows.join("\r\n").as_bytes());
+        for row in 0..12u16 {
+            let hit = vt.link_at(3, row, found).unwrap_or_else(|| panic!("row {row} is not a link"));
+            assert_eq!(hit.target, url, "row {row}");
+            assert_eq!(hit.spans.len(), 12);
+        }
     }
 
     #[test]
